@@ -18,6 +18,7 @@ ECE on a labeled benchmark).
 """
 from __future__ import annotations
 
+from math import isfinite
 from typing import Iterable, Tuple
 
 DEFAULT_MARGIN = 0.15        # measured_rate + margin is a CAP, so cal can only be pulled down
@@ -27,7 +28,8 @@ COLD_START_PRIOR = 0.30      # cautious prior when we have too little data to tr
 
 def _clamp01(x) -> float:
     try:
-        return max(0.0, min(1.0, float(x or 0.0)))
+        value = float(x or 0.0)
+        return max(0.0, min(1.0, value)) if isfinite(value) else 0.0
     except Exception:
         return 0.0
 
@@ -47,10 +49,14 @@ def calibrate_confidence(
     rate is treated as thin history and capped at ``cold_start_prior`` so a scant sample
     cannot oversell. ``note`` discloses which regime applied (for transparency).
 
+    Non-finite calibration inputs return ``(0.0, note)`` with an explicit diagnostic.
     Fail-safe: on any internal error it returns ``(clamped_raw, "")`` — it never raises and
     never oversells, so a caller can always trust the value.
     """
     try:
+        if not all(isfinite(float(value)) for value in
+                   (raw_conf, measured_rate, margin, cold_start_prior)):
+            return 0.0, "non-finite calibration input — confidence withheld"
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
         if graded is not None and graded < min_graded:
@@ -74,9 +80,14 @@ def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
     ``(accuracy, n)`` where ``accuracy`` is the fraction correct — the value the cap
     deflates confidence toward. This is the HONEST swap versus the source agent, which used
     a subjective owner approve-rate instead of measured accuracy. Empty input returns the
-    cold-start prior.
+    cold-start prior. Non-finite confidences or correctness labels raise ``ValueError``
+    rather than silently contributing to a measured accuracy.
     """
-    pairs = [(c, bool(ok)) for c, ok in preds]
+    pairs = []
+    for c, ok in preds:
+        if not isfinite(float(c)) or not isfinite(float(ok)):
+            raise ValueError("validation confidence and correctness must be finite")
+        pairs.append((c, bool(ok)))
     if not pairs:
         return COLD_START_PRIOR, 0
     acc = sum(1 for _, ok in pairs if ok) / len(pairs)
@@ -112,9 +123,13 @@ def corroborated_cap(
     measured against the flat cap (see WRITEUP §7). Until then it is a designed,
     implemented, *unmeasured* direction — do not claim it improves anything.
 
-    Returns ``(calibrated, note)``. Never inflates; fail-safe returns clamped raw.
+    Returns ``(calibrated, note)``. Non-finite inputs return zero with a diagnostic note.
+    Never inflates; fail-safe returns clamped raw on other internal errors.
     """
     try:
+        if not all(isfinite(float(value)) for value in
+                   (raw_conf, measured_rate, n_endpoints, base_margin, per_endpoint, max_margin)):
+            return 0.0, "non-finite corroboration input — confidence withheld"
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
         n = max(0, int(n_endpoints))
