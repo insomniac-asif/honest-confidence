@@ -102,7 +102,7 @@ def test_corroborated_cap_rounding_never_inflates_raw_confidence():
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
 @pytest.mark.parametrize("parameter", [
-    "raw_conf", "measured_rate", "margin", "cold_start_prior",
+    "raw_conf", "measured_rate", "graded", "margin", "min_graded", "cold_start_prior",
 ])
 def test_calibration_refuses_nonfinite_values(parameter, bad):
     inputs = dict(raw_conf=0.95, measured_rate=0.80, graded=1)
@@ -110,6 +110,36 @@ def test_calibration_refuses_nonfinite_values(parameter, bad):
     calibrated, note = calibrate_confidence(**inputs)
     assert calibrated == 0.0
     assert "non-finite" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("parameter", [
+    "raw_conf", "measured_rate", "graded", "margin", "min_graded", "cold_start_prior",
+])
+@pytest.mark.parametrize("bad", ["bad", object()])
+def test_calibration_refuses_malformed_values(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.80, graded=1)
+    inputs[parameter] = bad
+    calibrated, note = calibrate_confidence(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("inputs", [
+    dict(measured_rate=None),
+    dict(graded="1"),
+    dict(margin="0.15"),
+    dict(min_graded="8"),
+    dict(cold_start_prior="0.30"),
+])
+def test_calibration_withholds_confidence_on_type_errors(inputs):
+    parameters = dict(raw_conf=0.95, measured_rate=0.80, graded=1)
+    parameters.update(inputs)
+    calibrated, note = calibrate_confidence(**parameters)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
@@ -122,6 +152,36 @@ def test_corroborated_cap_refuses_nonfinite_values(parameter, bad):
     calibrated, note = corroborated_cap(**inputs)
     assert calibrated == 0.0
     assert "non-finite" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("parameter", [
+    "raw_conf", "measured_rate", "n_endpoints", "base_margin", "per_endpoint", "max_margin",
+])
+@pytest.mark.parametrize("bad", ["bad", object()])
+def test_corroborated_cap_refuses_malformed_values(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.80, n_endpoints=3)
+    inputs[parameter] = bad
+    calibrated, note = corroborated_cap(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("inputs", [
+    dict(measured_rate=None),
+    dict(n_endpoints="3.0"),
+    dict(base_margin="0.15"),
+    dict(per_endpoint="0.03"),
+    dict(max_margin="0.30"),
+])
+def test_corroborated_cap_withholds_confidence_on_type_errors(inputs):
+    parameters = dict(raw_conf=0.95, measured_rate=0.80, n_endpoints=3)
+    parameters.update(inputs)
+    calibrated, note = corroborated_cap(**parameters)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])

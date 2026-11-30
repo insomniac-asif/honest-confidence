@@ -49,13 +49,13 @@ def calibrate_confidence(
     rate is treated as thin history and capped at ``cold_start_prior`` so a scant sample
     cannot oversell. ``note`` discloses which regime applied (for transparency).
 
-    Non-finite calibration inputs return ``(0.0, note)`` with an explicit diagnostic.
-    Fail-safe: on any internal error it returns ``(clamped_raw, "")`` — it never raises and
-    never oversells, so a caller can always trust the value.
+    Non-finite or malformed calibration inputs return ``(0.0, note)`` with an explicit
+    diagnostic. Fail-safe: on any internal error it withholds confidence instead of raising.
     """
     try:
-        if not all(isfinite(float(value)) for value in
-                   (raw_conf, measured_rate, margin, cold_start_prior)):
+        if (not all(isfinite(float(value)) for value in
+                    (raw_conf, measured_rate, margin, min_graded, cold_start_prior))
+                or (graded is not None and not isfinite(float(graded)))):
             return 0.0, "non-finite calibration input — confidence withheld"
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
@@ -70,7 +70,7 @@ def calibrate_confidence(
             cal = raw
         return cal, note
     except Exception:
-        return _clamp01(raw_conf), ""
+        return 0.0, "invalid calibration input — confidence withheld"
 
 
 def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
@@ -123,8 +123,8 @@ def corroborated_cap(
     measured against the flat cap (see WRITEUP §7). Until then it is a designed,
     implemented, *unmeasured* direction — do not claim it improves anything.
 
-    Returns ``(calibrated, note)``. Non-finite inputs return zero with a diagnostic note.
-    Never inflates; fail-safe returns clamped raw on other internal errors.
+    Returns ``(calibrated, note)``. Non-finite or malformed inputs return zero with a
+    diagnostic note. Never inflates; fail-safe withholds confidence on internal errors.
     """
     try:
         if not all(isfinite(float(value)) for value in
@@ -141,7 +141,7 @@ def corroborated_cap(
                 "capped at measured %.0f%%+margin (UNMEASURED)" % (n, margin, rate * 100))
         return cal, note
     except Exception:
-        return _clamp01(raw_conf), ""
+        return 0.0, "invalid corroboration input — confidence withheld"
 
 
 def calibration_health(measured_rate: float, graded: int,
