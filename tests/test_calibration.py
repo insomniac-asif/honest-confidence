@@ -57,6 +57,46 @@ def test_cold_start_preserves_a_lower_rate_and_accepts_custom_parameters():
     assert calibrate_confidence(0.95, 0.90, margin=0.0)[0] == pytest.approx(0.90)
 
 
+@pytest.mark.parametrize("margin, prior, expected", [(0.0, 0.0, 0.0), (1.0, 1.0, 0.95)])
+def test_calibration_accepts_tuning_probability_boundaries(margin, prior, expected):
+    calibrated, note = calibrate_confidence(
+        0.95, 0.80, graded=0, margin=margin, cold_start_prior=prior)
+    assert calibrated == pytest.approx(expected)
+    assert "thin history" in note
+
+
+@pytest.mark.parametrize("parameter", ["margin", "cold_start_prior"])
+@pytest.mark.parametrize("bad", [-1.0, math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf)])
+def test_calibration_refuses_out_of_range_tuning_parameters(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.40, graded=1)
+    inputs[parameter] = bad
+    calibrated, note = calibrate_confidence(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("parameter", ["graded", "min_graded"])
+@pytest.mark.parametrize("bad", [-1, 0.5, 8.0, True, False])
+def test_calibration_refuses_invalid_counts(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.80, graded=1)
+    inputs[parameter] = bad
+    calibrated, note = calibrate_confidence(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+def test_zero_minimum_graded_is_an_explicit_history_threshold():
+    calibrated, note = calibrate_confidence(0.95, 0.80, graded=0, min_graded=0)
+    assert calibrated == pytest.approx(0.95)
+    assert "thin history" not in note
+    health = calibration_health(0.80, 0, min_graded=0, margin=0.0)
+    assert health["cold_start"] is False
+    assert health["margin"] == 0.0
+
+
 @pytest.mark.parametrize("pairs, expected", [
     ([], (COLD_START_PRIOR, 0)),
     ([(0.0, False)], (0.0, 1)),
@@ -98,6 +138,39 @@ def test_corroborated_cap_arithmetic_and_experimental_disclosure(endpoints, expe
 
 def test_corroborated_cap_rounding_never_inflates_raw_confidence():
     assert corroborated_cap(0.376, 1.0, 3)[0] <= 0.376
+
+
+@pytest.mark.parametrize("base, per_endpoint, maximum, expected", [
+    (0.10, 0.02, 0.30, 0.56),
+    (0.10, 0.02, 0.15, 0.55),
+    (0.0, 0.0, 0.0, 0.40),
+    (1.0, 1.0, 1.0, 0.95),
+])
+def test_corroborated_cap_accepts_valid_custom_margins(base, per_endpoint, maximum, expected):
+    calibrated, note = corroborated_cap(
+        0.95, 0.40, 5, base_margin=base, per_endpoint=per_endpoint, max_margin=maximum)
+    assert calibrated == pytest.approx(expected)
+    assert "UNMEASURED" in note
+
+
+@pytest.mark.parametrize("parameter", ["base_margin", "per_endpoint", "max_margin"])
+@pytest.mark.parametrize("bad", [-1.0, math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf)])
+def test_corroborated_cap_refuses_out_of_range_tuning_parameters(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.40, n_endpoints=3)
+    inputs[parameter] = bad
+    calibrated, note = corroborated_cap(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("bad", [-1, 0.5, 8.0, True, False, "3"])
+def test_corroborated_cap_refuses_invalid_endpoint_counts(bad):
+    calibrated, note = corroborated_cap(0.95, 0.40, bad)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
@@ -189,13 +262,62 @@ def test_corroborated_cap_withholds_confidence_on_type_errors(inputs):
 def test_fit_rejects_nonfinite_validation_data(field, bad):
     invalid_pair = [0.5, True]
     invalid_pair[field] = bad
-    with pytest.raises(ValueError, match="finite"):
+    with pytest.raises(ValueError, match="finite" if field == 0 else "boolean"):
         fit_measured_rate(iter([(0.5, True), invalid_pair]))
+
+
+@pytest.mark.parametrize("bad", [math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf), -0.1, 1.1])
+def test_fit_rejects_out_of_range_confidences(bad):
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        fit_measured_rate(iter([(0.5, True), (bad, False)]))
+
+
+@pytest.mark.parametrize("bad", [None, "bad", object()])
+def test_fit_rejects_malformed_confidences(bad):
+    with pytest.raises(ValueError, match="confidence"):
+        fit_measured_rate([(bad, True)])
+
+
+@pytest.mark.parametrize("bad", [0, 1, -1, 2, 0.0, 1.0, 0.5, "False", "True", "0", "1",
+                                 None, [], {}, object()])
+def test_fit_requires_boolean_correctness_labels(bad):
+    with pytest.raises(ValueError, match="boolean"):
+        fit_measured_rate(iter([(0.5, True), (0.5, bad)]))
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
 def test_health_does_not_report_nonfinite_accuracy_as_full_accuracy(bad):
-    assert calibration_health(bad, 8)["measured_rate"] == 0.0
+    health = calibration_health(bad, 8)
+    assert health["measured_rate"] == 0.0
+    assert health["cold_start"] is True
+    assert "invalid" in health["note"]
+    assert "withheld" in health["note"]
+
+
+@pytest.mark.parametrize("parameter", ["graded", "min_graded"])
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -1, 0.5, 8.0,
+                                 True, False, "8", None, object()])
+def test_health_diagnoses_invalid_counts_as_thin_history(parameter, bad):
+    inputs = dict(measured_rate=0.80, graded=8)
+    inputs[parameter] = bad
+    health = calibration_health(**inputs)
+    assert health["measured_rate"] == 0.0
+    assert health["graded"] == 0
+    assert health["cold_start"] is True
+    assert "invalid" in health["note"]
+    assert "thin history" in health["note"]
+    assert "withheld" in health["note"]
+    assert all(math.isfinite(health[key]) for key in ("measured_rate", "graded", "min_graded", "margin"))
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -0.1, 1.1, "0.15", None])
+def test_health_diagnoses_invalid_margins(bad):
+    health = calibration_health(0.80, 8, margin=bad)
+    assert health["cold_start"] is True
+    assert "invalid" in health["note"]
+    assert "withheld" in health["note"]
+    assert math.isfinite(health["margin"])
 
 
 def test_fixed_bins_match_hand_computed_weighted_error():
