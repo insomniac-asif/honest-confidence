@@ -80,8 +80,8 @@ def is_analogy_quarantined(claim: str, rooms: Optional[List] = None) -> Tuple[bo
     try:
         low = str(claim or "").lower()
         if isinstance(rooms, (list, tuple, set)):
-            room_list = sorted({str(r.get("room")) if isinstance(r, dict) else str(r)
-                                for r in rooms if r})
+            room_labels = (r.get("room") if isinstance(r, dict) else r for r in rooms)
+            room_list = sorted({str(room) for room in room_labels if room})
         else:
             room_list = []
         hit = next((m for m in ANALOGY_MARKERS if m in low), None)
