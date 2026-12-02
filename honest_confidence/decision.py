@@ -76,15 +76,16 @@ def decide(
             return {"answer": None, "abstain": True, "calibrated_conf": 0.0,
                     "reason": "ungrounded: empty question — nothing to assert, abstaining"}
 
+        endpoints = grounding._as_list(evidence)
+
         # -- 1. grounding gate --------------------------------------------------
         grounded, ground_reason = grounding.is_grounded(
-            claim, evidence, resolver=resolver, min_endpoints=min_endpoints)
+            claim, endpoints, resolver=resolver, min_endpoints=min_endpoints)
         if not grounded:
             return {"answer": None, "abstain": True, "calibrated_conf": 0.0,
                     "reason": "ungrounded: " + ground_reason}
 
         # -- 2. refutation gate (default-drop) ---------------------------------
-        endpoints = grounding._as_list(evidence)
         verdict = refuter.refute(claim, endpoints, judge_fn=judge_fn, rooms=rooms)
         if verdict.get("spurious") or verdict.get("quarantined"):
             tag = "quarantined" if verdict.get("quarantined") else "refuted"
