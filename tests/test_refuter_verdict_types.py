@@ -1,5 +1,7 @@
 """Regression tests for strict boolean judge verdict flags."""
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from honest_confidence.refuter import refute
@@ -29,6 +31,17 @@ def _judge_with(**overrides):
     ],
 )
 def test_non_boolean_flag_defaults_to_drop(flag_name, invalid_value):
+    verdict = refute(_CLAIM, [], judge_fn=_judge_with(**{flag_name: invalid_value}))
+
+    assert verdict["spurious"] is True
+    assert verdict["reason"] == "judge verdict explanation"
+
+
+@pytest.mark.parametrize("flag_name", _FLAG_NAMES)
+def test_bool_impersonator_defaults_to_drop(flag_name):
+    invalid_value = MagicMock(spec=bool)
+    invalid_value.__bool__.return_value = False
+
     verdict = refute(_CLAIM, [], judge_fn=_judge_with(**{flag_name: invalid_value}))
 
     assert verdict["spurious"] is True

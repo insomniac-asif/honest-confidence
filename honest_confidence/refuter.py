@@ -189,7 +189,7 @@ def refute(
                     "reason": rsn or "the judge didn't affirmatively clear all three checks "
                               "(spurious / trivial / coincidental) — unsure, so default-drop"}
 
-        if not all(isinstance(flag, bool)
+        if not all(type(flag) is bool
                    for flag in (spurious, coincidental_j, trivial_j)):
             return {"spurious": True, "is_trivial": bool(trivial_j),
                     "is_coincidental": bool(coincidental_j), "quarantined": False,
