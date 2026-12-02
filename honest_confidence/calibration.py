@@ -54,8 +54,9 @@ def calibrate_confidence(
     rate is treated as thin history and capped at ``cold_start_prior`` so a scant sample
     cannot oversell. ``note`` discloses which regime applied (for transparency).
 
-    ``margin`` and ``cold_start_prior`` must be in [0, 1]. ``graded`` (when given) and
-    ``min_graded`` must be nonnegative integers, excluding booleans. Non-finite, malformed,
+    ``measured_rate``, ``margin`` and ``cold_start_prior`` must be in [0, 1]. All probability
+    inputs exclude booleans. ``graded`` (when given) and ``min_graded`` must be nonnegative
+    integers, excluding booleans. Non-finite, malformed,
     or out-of-domain tuning inputs return ``(0.0, note)`` with an explicit diagnostic.
     Fail-safe: on any internal error it withholds confidence instead of raising.
     """
@@ -64,7 +65,9 @@ def calibrate_confidence(
                     (raw_conf, measured_rate, margin, min_graded, cold_start_prior))
                 or (graded is not None and not isfinite(float(graded)))):
             return 0.0, "non-finite calibration input — confidence withheld"
-        if (not 0.0 <= margin <= 1.0 or not 0.0 <= cold_start_prior <= 1.0
+        if (any(isinstance(value, bool) for value in (raw_conf, measured_rate, margin, cold_start_prior))
+                or not 0.0 <= measured_rate <= 1.0
+                or not 0.0 <= margin <= 1.0 or not 0.0 <= cold_start_prior <= 1.0
                 or not _is_count(min_graded) or (graded is not None and not _is_count(graded))):
             return 0.0, "invalid calibration input — confidence withheld"
         raw = _clamp01(raw_conf)
@@ -142,8 +145,9 @@ def corroborated_cap(
     measured against the flat cap (see WRITEUP §7). Until then it is a designed,
     implemented, *unmeasured* direction — do not claim it improves anything.
 
-    Returns ``(calibrated, note)``. All margins must be in [0, 1]; ``n_endpoints`` must
-    be a nonnegative integer, excluding booleans. Non-finite, malformed or out-of-domain
+    Returns ``(calibrated, note)``. ``measured_rate`` and all margins must be in [0, 1];
+    all probability inputs exclude booleans. ``n_endpoints`` must be a nonnegative integer,
+    excluding booleans. Non-finite, malformed or out-of-domain
     tuning inputs return zero with a diagnostic note. Never inflates; fail-safe withholds
     confidence on internal errors.
     """
@@ -151,7 +155,10 @@ def corroborated_cap(
         if not all(isfinite(float(value)) for value in
                    (raw_conf, measured_rate, n_endpoints, base_margin, per_endpoint, max_margin)):
             return 0.0, "non-finite corroboration input — confidence withheld"
-        if (not all(0.0 <= value <= 1.0 for value in (base_margin, per_endpoint, max_margin))
+        if (any(isinstance(value, bool) for value in
+                (raw_conf, measured_rate, base_margin, per_endpoint, max_margin))
+                or not 0.0 <= measured_rate <= 1.0
+                or not all(0.0 <= value <= 1.0 for value in (base_margin, per_endpoint, max_margin))
                 or not _is_count(n_endpoints)):
             return 0.0, "invalid corroboration input — confidence withheld"
         raw = _clamp01(raw_conf)
@@ -174,12 +181,15 @@ def calibration_health(measured_rate: float, graded: int,
     """LLM-free snapshot of the calibration signal (for a dashboard / report).
 
     Honest: ``cold_start`` stays True until ``graded >= min_graded``, and ``note`` says so.
-    Counts must be nonnegative integers, excluding booleans, and ``margin`` must be in
-    [0, 1]. Invalid or non-finite inputs return a diagnostic cold-start snapshot with
-    zero rate/count and the default tuning parameters, so invalid history cannot earn trust.
+    Counts must be nonnegative integers, excluding booleans. ``measured_rate`` and ``margin``
+    must be in [0, 1], excluding booleans. Invalid or non-finite inputs return a diagnostic
+    cold-start snapshot with zero rate/count and the default tuning parameters, so invalid
+    history cannot earn trust.
     """
     try:
         valid = (all(isfinite(float(value)) for value in (measured_rate, graded, margin, min_graded))
+                 and not any(isinstance(value, bool) for value in (measured_rate, margin))
+                 and 0.0 <= measured_rate <= 1.0
                  and _is_count(graded) and _is_count(min_graded) and 0.0 <= margin <= 1.0)
     except Exception:
         valid = False

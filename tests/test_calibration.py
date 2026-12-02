@@ -65,6 +65,26 @@ def test_calibration_accepts_tuning_probability_boundaries(margin, prior, expect
     assert "thin history" in note
 
 
+@pytest.mark.parametrize("bad", [-0.1, 1.1, math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf), True, False])
+def test_calibration_refuses_invalid_measured_rates(bad):
+    calibrated, note = calibrate_confidence(0.95, bad, graded=8)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("parameter", ["raw_conf", "margin", "cold_start_prior"])
+@pytest.mark.parametrize("bad", [True, False])
+def test_calibration_refuses_boolean_probabilities(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.40, graded=1)
+    inputs[parameter] = bad
+    calibrated, note = calibrate_confidence(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
 @pytest.mark.parametrize("parameter", ["margin", "cold_start_prior"])
 @pytest.mark.parametrize("bad", [-1.0, math.nextafter(0.0, -math.inf),
                                  math.nextafter(1.0, math.inf)])
@@ -151,6 +171,26 @@ def test_corroborated_cap_accepts_valid_custom_margins(base, per_endpoint, maxim
         0.95, 0.40, 5, base_margin=base, per_endpoint=per_endpoint, max_margin=maximum)
     assert calibrated == pytest.approx(expected)
     assert "UNMEASURED" in note
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.1, math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf), True, False])
+def test_corroborated_cap_refuses_invalid_measured_rates(bad):
+    calibrated, note = corroborated_cap(0.95, bad, 2)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
+
+
+@pytest.mark.parametrize("parameter", ["raw_conf", "base_margin", "per_endpoint", "max_margin"])
+@pytest.mark.parametrize("bad", [True, False])
+def test_corroborated_cap_refuses_boolean_probabilities(parameter, bad):
+    inputs = dict(raw_conf=0.95, measured_rate=0.40, n_endpoints=3)
+    inputs[parameter] = bad
+    calibrated, note = corroborated_cap(**inputs)
+    assert calibrated == 0.0
+    assert "invalid" in note
+    assert "withheld" in note
 
 
 @pytest.mark.parametrize("parameter", ["base_margin", "per_endpoint", "max_margin"])
@@ -290,6 +330,27 @@ def test_fit_requires_boolean_correctness_labels(bad):
 def test_health_does_not_report_nonfinite_accuracy_as_full_accuracy(bad):
     health = calibration_health(bad, 8)
     assert health["measured_rate"] == 0.0
+    assert health["cold_start"] is True
+    assert "invalid" in health["note"]
+    assert "withheld" in health["note"]
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.1, math.nextafter(0.0, -math.inf),
+                                 math.nextafter(1.0, math.inf), True, False])
+def test_health_diagnoses_invalid_measured_rates(bad):
+    health = calibration_health(bad, 8)
+    assert health["measured_rate"] == 0.0
+    assert health["graded"] == 0
+    assert health["cold_start"] is True
+    assert "invalid" in health["note"]
+    assert "withheld" in health["note"]
+
+
+@pytest.mark.parametrize("bad", [True, False])
+def test_health_diagnoses_boolean_margin(bad):
+    health = calibration_health(0.80, 8, margin=bad)
+    assert health["measured_rate"] == 0.0
+    assert health["graded"] == 0
     assert health["cold_start"] is True
     assert "invalid" in health["note"]
     assert "withheld" in health["note"]
