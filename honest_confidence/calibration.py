@@ -19,6 +19,7 @@ ECE on a labeled benchmark).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Set
 from math import isfinite
 from numbers import Integral, Real
 from typing import Iterable, Tuple
@@ -99,6 +100,7 @@ def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
     numeric strings are not accepted. Correctness labels must be Python booleans
     (``True`` or ``False``), not numeric or string substitutes. Invalid containers, pairs
     or values raise ``ValueError`` rather than contributing to a measured accuracy.
+    Pairs must be ordered iterables; mappings and sets are not accepted as pairs.
     """
     try:
         iterator = iter(preds)
@@ -106,6 +108,8 @@ def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
         raise ValueError("validation data must be an iterable of (confidence, is_correct) pairs") from exc
     pairs = []
     for pair in iterator:
+        if isinstance(pair, (Mapping, Set)):
+            raise ValueError("validation items must be ordered (confidence, is_correct) pairs")
         try:
             c, ok = pair
         except (TypeError, ValueError) as exc:

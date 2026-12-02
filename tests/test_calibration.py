@@ -1,5 +1,6 @@
 """Offline checks for the confidence cap and hand-computed fixed-bin metrics."""
 import math
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -143,6 +144,26 @@ def test_fit_counts_correct_labels_in_a_one_shot_iterable():
     accuracy, count = fit_measured_rate(pairs)
     assert accuracy == pytest.approx(2 / 3)
     assert count == 3
+
+
+@pytest.mark.parametrize("pair_factory", [tuple, list, iter])
+def test_fit_accepts_ordered_pair_iterables(pair_factory):
+    pairs = (pair_factory(pair) for pair in [(0.0, False), (1.0, True), (0.5, True)])
+    accuracy, count = fit_measured_rate(pairs)
+    assert accuracy == pytest.approx(2 / 3)
+    assert count == 3
+
+
+@pytest.mark.parametrize("bad", [
+    pytest.param({0.5: False, True: False}, id="mapping"),
+    pytest.param(MappingProxyType({0.5: False, True: False}), id="read-only-mapping"),
+    pytest.param({0.5, True}, id="set"),
+    pytest.param(frozenset((0.5, True)), id="frozenset"),
+])
+def test_fit_rejects_mapping_and_set_pairs(bad):
+    # Unpacking mapping keys or set members can fabricate a True correctness label.
+    with pytest.raises(ValueError, match="pair"):
+        fit_measured_rate(iter([(0.0, False), bad]))
 
 
 @pytest.mark.parametrize("scalar", [np.float32, np.float64, np.int64])
