@@ -136,8 +136,9 @@ def refute(
       * Deterministic trivial / coincidental heuristics fire → spurious.
       * If ``judge_fn`` is supplied, it is called ``judge_fn(claim, endpoints) -> dict`` and
         must AFFIRMATIVELY clear all three of ``spurious``/``is_trivial``/``is_coincidental``
-        as falsey. Any missing/None flag, or any truthy flag, → spurious (the skeptic did
-        not clear it). If ``judge_fn`` is ``None``, the refuter is deterministic-only.
+        with boolean ``False`` values. Any missing/non-boolean flag, or any ``True`` flag,
+        → spurious (the skeptic did not clear it). If ``judge_fn`` is ``None``, the
+        refuter is deterministic-only.
 
     Fail-safe: on ANY error the verdict is spurious=True (fail closed) with a reason — it
     never raises into the caller and never lets an unjudged claim through.
@@ -187,6 +188,14 @@ def refute(
                     "is_coincidental": bool(coincidental_j), "quarantined": False,
                     "reason": rsn or "the judge didn't affirmatively clear all three checks "
                               "(spurious / trivial / coincidental) — unsure, so default-drop"}
+
+        if not all(isinstance(flag, bool)
+                   for flag in (spurious, coincidental_j, trivial_j)):
+            return {"spurious": True, "is_trivial": bool(trivial_j),
+                    "is_coincidental": bool(coincidental_j), "quarantined": False,
+                    "reason": rsn or "the judge didn't return boolean values for all three "
+                              "checks (spurious / trivial / coincidental) — unsure, so "
+                              "default-drop"}
 
         flags = []
         if bool(spurious): flags.append("spurious")
