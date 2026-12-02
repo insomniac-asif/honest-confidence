@@ -5,7 +5,8 @@ reproducible use. The core rule is one line:
 
     calibrated = min(raw, measured_rate + margin)
 
-with a hard invariant: **it never inflates** (calibrated <= raw, always). The point is
+with a hard invariant for valid probabilities: **it never inflates** (calibrated <= raw).
+Invalid inputs are diagnosed and confidence is withheld. The point is
 epistemic humility — an agent should not state 0.95 confidence when the class of thing it
 is doing is only right ~62% of the time.
 
@@ -18,6 +19,9 @@ ECE on a labeled benchmark).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Set
+from math import isfinite, nextafter
+from numbers import Integral, Real
 from typing import Iterable, Tuple
 
 DEFAULT_MARGIN = 0.15        # measured_rate + margin is a CAP, so cal can only be pulled down
@@ -27,9 +31,22 @@ COLD_START_PRIOR = 0.30      # cautious prior when we have too little data to tr
 
 def _clamp01(x) -> float:
     try:
-        return max(0.0, min(1.0, float(x or 0.0)))
+        value = float(x or 0.0)
+        return max(0.0, min(1.0, value)) if isfinite(value) else 0.0
     except Exception:
         return 0.0
+
+
+def _is_count(value) -> bool:
+    return isinstance(value, Integral) and not isinstance(value, bool) and value >= 0
+
+
+def _count_text(value) -> str:
+    """Keep valid counts legible even above Python's decimal conversion limit."""
+    try:
+        return str(value)
+    except ValueError:
+        return hex(value)
 
 
 def calibrate_confidence(
@@ -42,29 +59,43 @@ def calibrate_confidence(
 ) -> Tuple[float, str]:
     """Return ``(calibrated, note)``.
 
-    ``calibrated`` is ``raw_conf`` deflated toward ``measured_rate`` and is GUARANTEED
-    ``<= raw_conf`` (never inflates). If ``graded`` is given and below ``min_graded``, the
-    rate is treated as thin history and capped at ``cold_start_prior`` so a scant sample
-    cannot oversell. ``note`` discloses which regime applied (for transparency).
+    For valid probabilities, ``calibrated`` is ``raw_conf`` deflated toward ``measured_rate``
+    and is GUARANTEED ``<= raw_conf`` (never inflates). If ``graded`` is given and below
+    ``min_graded``, the rate is treated as thin history and capped at ``cold_start_prior``
+    so a scant sample cannot oversell. ``note`` discloses which regime applied (for transparency).
 
-    Fail-safe: on any internal error it returns ``(clamped_raw, "")`` — it never raises and
-    never oversells, so a caller can always trust the value.
+    ``raw_conf``, ``measured_rate``, ``margin`` and ``cold_start_prior`` must be in [0, 1].
+    All probability inputs must be real numbers, excluding booleans. ``graded`` (when given)
+    and ``min_graded`` must be nonnegative integers, excluding booleans. Non-finite,
+    malformed, or out-of-domain inputs return ``(0.0, note)`` with an explicit diagnostic.
+    Fail-safe: on any internal error it withholds confidence instead of raising.
     """
     try:
+        if (not all(isinstance(value, Integral) or isfinite(float(value)) for value in
+                    (raw_conf, measured_rate, margin, min_graded, cold_start_prior))
+                or (graded is not None and not isinstance(graded, Integral)
+                    and not isfinite(float(graded)))):
+            return 0.0, "non-finite calibration input — confidence withheld"
+        if (any(not isinstance(value, Real) or isinstance(value, bool) for value in
+                (raw_conf, measured_rate, margin, cold_start_prior))
+                or not 0.0 <= raw_conf <= 1.0 or not 0.0 <= measured_rate <= 1.0
+                or not 0.0 <= margin <= 1.0 or not 0.0 <= cold_start_prior <= 1.0
+                or not _is_count(min_graded) or (graded is not None and not _is_count(graded))):
+            return 0.0, "invalid calibration input — confidence withheld"
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
         if graded is not None and graded < min_graded:
             rate = min(rate, cold_start_prior)
-            note = "thin history (n=%s) — capped at cautious %.0f%% prior" % (graded, rate * 100)
+            note = "thin history (n=%s) — capped at cautious %.0f%% prior" % (_count_text(graded), rate * 100)
         else:
-            n = "" if graded is None else " (n=%s)" % graded
+            n = "" if graded is None else " (n=%s)" % _count_text(graded)
             note = "deflated toward measured %.0f%% accuracy%s" % (rate * 100, n)
         cal = round(min(raw, rate + margin), 2)
-        if cal > raw:                       # belt-and-suspenders: never inflate
-            cal = raw
+        if cal > raw_conf:                  # float(raw_conf) may round upward
+            cal = nextafter(raw, 0.0) if raw > raw_conf else raw
         return cal, note
     except Exception:
-        return _clamp01(raw_conf), ""
+        return 0.0, "invalid calibration input — confidence withheld"
 
 
 def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
@@ -74,9 +105,37 @@ def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
     ``(accuracy, n)`` where ``accuracy`` is the fraction correct — the value the cap
     deflates confidence toward. This is the HONEST swap versus the source agent, which used
     a subjective owner approve-rate instead of measured accuracy. Empty input returns the
-    cold-start prior.
+    cold-start prior. Confidences must be finite real numbers in [0, 1], excluding booleans;
+    numeric strings are not accepted. Correctness labels must be Python booleans
+    (``True`` or ``False``), not numeric or string substitutes. Invalid containers, pairs
+    or values raise ``ValueError`` rather than contributing to a measured accuracy.
+    Pairs must be ordered iterables; mappings and sets are not accepted as pairs.
     """
-    pairs = [(c, bool(ok)) for c, ok in preds]
+    try:
+        iterator = iter(preds)
+    except TypeError as exc:
+        raise ValueError("validation data must be an iterable of (confidence, is_correct) pairs") from exc
+    pairs = []
+    for pair in iterator:
+        if isinstance(pair, (Mapping, Set)):
+            raise ValueError("validation items must be ordered (confidence, is_correct) pairs")
+        try:
+            c, ok = pair
+        except (TypeError, ValueError) as exc:
+            raise ValueError("validation items must be (confidence, is_correct) pairs") from exc
+        if not isinstance(c, Real) or isinstance(c, bool):
+            raise ValueError("validation confidence must be a real number, excluding booleans")
+        try:
+            confidence = float(c)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("validation confidence must be finite and in [0, 1]") from exc
+        if not isfinite(confidence):
+            raise ValueError("validation confidence must be finite")
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("validation confidence must be in [0, 1]")
+        if not isinstance(ok, bool):
+            raise ValueError("validation correctness must be a boolean (True or False)")
+        pairs.append((confidence, ok))
     if not pairs:
         return COLD_START_PRIOR, 0
     acc = sum(1 for _, ok in pairs if ok) / len(pairs)
@@ -112,21 +171,37 @@ def corroborated_cap(
     measured against the flat cap (see WRITEUP §7). Until then it is a designed,
     implemented, *unmeasured* direction — do not claim it improves anything.
 
-    Returns ``(calibrated, note)``. Never inflates; fail-safe returns clamped raw.
+    Returns ``(calibrated, note)``. ``raw_conf``, ``measured_rate`` and all margins must be
+    real numbers in [0, 1], excluding booleans. ``n_endpoints`` must be a nonnegative integer,
+    excluding booleans. Non-finite, malformed or out-of-domain
+    inputs return zero with a diagnostic note. For valid probabilities, never inflates;
+    fail-safe withholds confidence on internal errors.
     """
     try:
+        if not all(isinstance(value, Integral) or isfinite(float(value)) for value in
+                   (raw_conf, measured_rate, n_endpoints, base_margin, per_endpoint, max_margin)):
+            return 0.0, "non-finite corroboration input — confidence withheld"
+        if (any(not isinstance(value, Real) or isinstance(value, bool) for value in
+                (raw_conf, measured_rate, base_margin, per_endpoint, max_margin))
+                or not 0.0 <= raw_conf <= 1.0 or not 0.0 <= measured_rate <= 1.0
+                or not all(0.0 <= value <= 1.0 for value in (base_margin, per_endpoint, max_margin))
+                or not _is_count(n_endpoints)):
+            return 0.0, "invalid corroboration input — confidence withheld"
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
         n = max(0, int(n_endpoints))
-        margin = min(max_margin, base_margin + per_endpoint * max(0, n - 2))
+        numerator, denominator = float(per_endpoint).as_integer_ratio()
+        # Growth above 1 cannot affect the margin cap; bound it before float division.
+        growth = min(numerator * max(0, n - 2), denominator) / denominator
+        margin = min(max_margin, base_margin + growth)
         cal = round(min(raw, rate + margin), 2)
-        if cal > raw:
-            cal = raw
-        note = ("[experimental] corroboration-aware: %d endpoints -> margin %.2f, "
-                "capped at measured %.0f%%+margin (UNMEASURED)" % (n, margin, rate * 100))
+        if cal > raw_conf:                  # float(raw_conf) may round upward
+            cal = nextafter(raw, 0.0) if raw > raw_conf else raw
+        note = ("[experimental] corroboration-aware: %s endpoints -> margin %.2f, "
+                "capped at measured %.0f%%+margin (UNMEASURED)" % (_count_text(n), margin, rate * 100))
         return cal, note
     except Exception:
-        return _clamp01(raw_conf), ""
+        return 0.0, "invalid corroboration input — confidence withheld"
 
 
 def calibration_health(measured_rate: float, graded: int,
@@ -135,14 +210,32 @@ def calibration_health(measured_rate: float, graded: int,
     """LLM-free snapshot of the calibration signal (for a dashboard / report).
 
     Honest: ``cold_start`` stays True until ``graded >= min_graded``, and ``note`` says so.
+    Counts must be nonnegative integers, excluding booleans. ``measured_rate`` and ``margin``
+    must be real numbers in [0, 1], excluding booleans. Invalid or non-finite inputs return a
+    diagnostic cold-start snapshot with zero rate/count and the default tuning parameters,
+    so invalid history cannot earn trust.
     """
-    rate = _clamp01(measured_rate)
-    cold = graded < min_graded
-    if cold:
-        note = ("thin history (n=%s) — confidence capped at a cautious %.0f%% prior; earns "
-                "trust as more items are graded" % (graded, min(rate, COLD_START_PRIOR) * 100))
+    try:
+        valid = (all(isinstance(value, Integral) or isfinite(float(value))
+                     for value in (measured_rate, graded, margin, min_graded))
+                 and all(isinstance(value, Real) and not isinstance(value, bool)
+                         for value in (measured_rate, margin))
+                 and 0.0 <= measured_rate <= 1.0
+                 and _is_count(graded) and _is_count(min_graded) and 0.0 <= margin <= 1.0)
+    except Exception:
+        valid = False
+    if not valid:
+        rate, graded, cold = 0.0, 0, True
+        margin, min_graded = DEFAULT_MARGIN, DEFAULT_MIN_GRADED
+        note = "invalid calibration health input — confidence withheld; treating as thin history"
     else:
-        note = "confidence is deflated toward the measured %.0f%% accuracy (n=%s)" % (rate * 100, graded)
+        rate = _clamp01(measured_rate)
+        cold = graded < min_graded
+    if valid and cold:
+        note = ("thin history (n=%s) — confidence capped at a cautious %.0f%% prior; earns "
+                "trust as more items are graded" % (_count_text(graded), min(rate, COLD_START_PRIOR) * 100))
+    elif valid:
+        note = "confidence is deflated toward the measured %.0f%% accuracy (n=%s)" % (rate * 100, _count_text(graded))
     return {
         "measured_rate": round(rate, 3),
         "graded": graded,
