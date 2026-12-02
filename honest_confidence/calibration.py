@@ -147,7 +147,8 @@ def fit_measured_rate(preds: Iterable[Tuple[float, bool]]) -> Tuple[float, int]:
             raise ValueError("validation confidence must be finite and in [0, 1]") from exc
         if not isfinite(confidence):
             raise ValueError("validation confidence must be finite")
-        if not 0.0 <= confidence <= 1.0:
+        # Float conversion can round an out-of-range Real into [0, 1].
+        if not 0.0 <= c <= 1.0:
             raise ValueError("validation confidence must be in [0, 1]")
         if not isinstance(ok, bool):
             raise ValueError("validation correctness must be a boolean (True or False)")

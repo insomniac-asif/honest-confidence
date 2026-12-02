@@ -251,6 +251,8 @@ def test_health_preserves_counts_beyond_decimal_rendering_limit():
     ([(0.0, False)], (0.0, 1)),
     ([(1.0, True)], (1.0, 1)),
     ([(0, False), (1, True)], (0.5, 2)),
+    ([(Fraction(2**54 - 1, 2**54), True)], (1.0, 1)),
+    ([(Fraction(1, 2**1075), False)], (0.0, 1)),
 ])
 def test_fit_empty_and_singleton_validation_sets(pairs, expected):
     assert fit_measured_rate(pairs) == expected
@@ -518,6 +520,17 @@ def test_fit_rejects_nonfinite_validation_data(field, bad):
 @pytest.mark.parametrize("bad", [math.nextafter(0.0, -math.inf),
                                  math.nextafter(1.0, math.inf), -0.1, 1.1])
 def test_fit_rejects_out_of_range_confidences(bad):
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        fit_measured_rate(iter([(0.5, True), (bad, False)]))
+
+
+@pytest.mark.parametrize("bad, rounded", [
+    pytest.param(Fraction(2**54 + 1, 2**54), 1.0, id="above-one-rounds-to-one"),
+    pytest.param(Fraction(-1, 2**1075), -0.0, id="below-zero-underflows"),
+])
+def test_fit_rejects_exact_out_of_range_confidences_despite_float_rounding(bad, rounded):
+    assert not 0 <= bad <= 1
+    assert float(bad) == rounded
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         fit_measured_rate(iter([(0.5, True), (bad, False)]))
 
