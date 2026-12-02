@@ -41,6 +41,14 @@ def _is_count(value) -> bool:
     return isinstance(value, Integral) and not isinstance(value, bool) and value >= 0
 
 
+def _count_text(value) -> str:
+    """Keep valid counts legible even above Python's decimal conversion limit."""
+    try:
+        return str(value)
+    except ValueError:
+        return hex(value)
+
+
 def calibrate_confidence(
     raw_conf: float,
     measured_rate: float,
@@ -63,9 +71,10 @@ def calibrate_confidence(
     Fail-safe: on any internal error it withholds confidence instead of raising.
     """
     try:
-        if (not all(isfinite(float(value)) for value in
+        if (not all(isinstance(value, Integral) or isfinite(float(value)) for value in
                     (raw_conf, measured_rate, margin, min_graded, cold_start_prior))
-                or (graded is not None and not isfinite(float(graded)))):
+                or (graded is not None and not isinstance(graded, Integral)
+                    and not isfinite(float(graded)))):
             return 0.0, "non-finite calibration input — confidence withheld"
         if (any(not isinstance(value, Real) or isinstance(value, bool) for value in
                 (raw_conf, measured_rate, margin, cold_start_prior))
@@ -77,9 +86,9 @@ def calibrate_confidence(
         rate = _clamp01(measured_rate)
         if graded is not None and graded < min_graded:
             rate = min(rate, cold_start_prior)
-            note = "thin history (n=%s) — capped at cautious %.0f%% prior" % (graded, rate * 100)
+            note = "thin history (n=%s) — capped at cautious %.0f%% prior" % (_count_text(graded), rate * 100)
         else:
-            n = "" if graded is None else " (n=%s)" % graded
+            n = "" if graded is None else " (n=%s)" % _count_text(graded)
             note = "deflated toward measured %.0f%% accuracy%s" % (rate * 100, n)
         cal = round(min(raw, rate + margin), 2)
         if cal > raw:                       # belt-and-suspenders: never inflate
@@ -169,7 +178,7 @@ def corroborated_cap(
     fail-safe withholds confidence on internal errors.
     """
     try:
-        if not all(isfinite(float(value)) for value in
+        if not all(isinstance(value, Integral) or isfinite(float(value)) for value in
                    (raw_conf, measured_rate, n_endpoints, base_margin, per_endpoint, max_margin)):
             return 0.0, "non-finite corroboration input — confidence withheld"
         if (any(not isinstance(value, Real) or isinstance(value, bool) for value in
@@ -181,12 +190,15 @@ def corroborated_cap(
         raw = _clamp01(raw_conf)
         rate = _clamp01(measured_rate)
         n = max(0, int(n_endpoints))
-        margin = min(max_margin, base_margin + per_endpoint * max(0, n - 2))
+        numerator, denominator = float(per_endpoint).as_integer_ratio()
+        # Growth above 1 cannot affect the margin cap; bound it before float division.
+        growth = min(numerator * max(0, n - 2), denominator) / denominator
+        margin = min(max_margin, base_margin + growth)
         cal = round(min(raw, rate + margin), 2)
         if cal > raw:
             cal = raw
-        note = ("[experimental] corroboration-aware: %d endpoints -> margin %.2f, "
-                "capped at measured %.0f%%+margin (UNMEASURED)" % (n, margin, rate * 100))
+        note = ("[experimental] corroboration-aware: %s endpoints -> margin %.2f, "
+                "capped at measured %.0f%%+margin (UNMEASURED)" % (_count_text(n), margin, rate * 100))
         return cal, note
     except Exception:
         return 0.0, "invalid corroboration input — confidence withheld"
@@ -204,7 +216,8 @@ def calibration_health(measured_rate: float, graded: int,
     so invalid history cannot earn trust.
     """
     try:
-        valid = (all(isfinite(float(value)) for value in (measured_rate, graded, margin, min_graded))
+        valid = (all(isinstance(value, Integral) or isfinite(float(value))
+                     for value in (measured_rate, graded, margin, min_graded))
                  and all(isinstance(value, Real) and not isinstance(value, bool)
                          for value in (measured_rate, margin))
                  and 0.0 <= measured_rate <= 1.0
@@ -220,9 +233,9 @@ def calibration_health(measured_rate: float, graded: int,
         cold = graded < min_graded
     if valid and cold:
         note = ("thin history (n=%s) — confidence capped at a cautious %.0f%% prior; earns "
-                "trust as more items are graded" % (graded, min(rate, COLD_START_PRIOR) * 100))
+                "trust as more items are graded" % (_count_text(graded), min(rate, COLD_START_PRIOR) * 100))
     elif valid:
-        note = "confidence is deflated toward the measured %.0f%% accuracy (n=%s)" % (rate * 100, graded)
+        note = "confidence is deflated toward the measured %.0f%% accuracy (n=%s)" % (rate * 100, _count_text(graded))
     return {
         "measured_rate": round(rate, 3),
         "graded": graded,

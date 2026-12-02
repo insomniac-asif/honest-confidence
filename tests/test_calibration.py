@@ -129,6 +129,59 @@ def test_zero_minimum_graded_is_an_explicit_history_threshold():
     assert health["margin"] == 0.0
 
 
+@pytest.mark.parametrize("graded, minimum, expected, thin", [
+    pytest.param(10**400, 8, 0.95, False, id="large-history"),
+    pytest.param(10**400, 10**400, 0.95, False, id="large-threshold-met"),
+    pytest.param(10**400, 10**400 + 1, 0.45, True, id="large-threshold-not-met"),
+    pytest.param(8, 10**400, 0.45, True, id="small-history-large-threshold"),
+    pytest.param(None, 10**400, 0.95, False, id="unspecified-history-large-threshold"),
+])
+def test_calibration_accepts_counts_beyond_float_range(graded, minimum, expected, thin):
+    calibrated, note = calibrate_confidence(0.95, 0.80, graded=graded, min_graded=minimum)
+    assert calibrated == pytest.approx(expected)
+    assert calibrated <= 0.95
+    assert ("thin history" in note) is thin
+    assert "withheld" not in note
+    if graded is not None:
+        assert "n=%s" % graded in note
+
+
+@pytest.mark.parametrize("graded, minimum, cold", [
+    pytest.param(10**400, 8, False, id="large-history"),
+    pytest.param(10**400, 10**400, False, id="large-threshold-met"),
+    pytest.param(10**400, 10**400 + 1, True, id="large-threshold-not-met"),
+    pytest.param(8, 10**400, True, id="small-history-large-threshold"),
+])
+def test_health_preserves_counts_beyond_float_range(graded, minimum, cold):
+    health = calibration_health(0.80, graded, min_graded=minimum, margin=0.10)
+    assert health["graded"] == graded
+    assert health["min_graded"] == minimum
+    assert health["measured_rate"] == 0.80
+    assert health["margin"] == 0.10
+    assert health["cold_start"] is cold
+    assert "n=%s" % graded in health["note"]
+    assert "withheld" not in health["note"]
+
+
+def test_calibration_accepts_counts_beyond_decimal_rendering_limit():
+    for minimum, expected in [(8, 0.95), (10**5000 + 1, 0.45)]:
+        calibrated, note = calibrate_confidence(0.95, 0.80, graded=10**5000, min_graded=minimum)
+        assert calibrated == pytest.approx(expected)
+        assert "n=" in note
+        assert "withheld" not in note
+
+
+def test_health_preserves_counts_beyond_decimal_rendering_limit():
+    for minimum, cold in [(8, False), (10**5000 + 1, True)]:
+        health = calibration_health(0.80, 10**5000, min_graded=minimum)
+        assert health["graded"] == 10**5000
+        assert health["min_graded"] == minimum
+        assert health["cold_start"] is cold
+        assert health["measured_rate"] == 0.80
+        assert "n=" in health["note"]
+        assert "withheld" not in health["note"]
+
+
 @pytest.mark.parametrize("pairs, expected", [
     ([], (COLD_START_PRIOR, 0)),
     ([(0.0, False)], (0.0, 1)),
@@ -222,6 +275,28 @@ def test_corroborated_cap_accepts_valid_custom_margins(base, per_endpoint, maxim
         0.95, 0.40, 5, base_margin=base, per_endpoint=per_endpoint, max_margin=maximum)
     assert calibrated == pytest.approx(expected)
     assert "UNMEASURED" in note
+
+
+@pytest.mark.parametrize("endpoints, per_endpoint, expected", [
+    pytest.param(10**400, 0.03, 0.70, id="saturated-margin"),
+    pytest.param(10**400, 0.0, 0.55, id="zero-increment"),
+    pytest.param(10**309, 1e-310, 0.65, id="small-unsaturated-increment"),
+])
+def test_corroborated_cap_accepts_counts_beyond_float_range(endpoints, per_endpoint, expected):
+    calibrated, note = corroborated_cap(0.95, 0.40, endpoints, per_endpoint=per_endpoint)
+    assert calibrated == pytest.approx(expected)
+    assert calibrated <= 0.95
+    assert "%d endpoints" % endpoints in note
+    assert "UNMEASURED" in note
+    assert "withheld" not in note
+
+
+def test_corroborated_cap_accepts_counts_beyond_decimal_rendering_limit():
+    calibrated, note = corroborated_cap(0.95, 0.40, 10**5000)
+    assert calibrated == pytest.approx(0.70)
+    assert "endpoints" in note
+    assert "UNMEASURED" in note
+    assert "withheld" not in note
 
 
 @pytest.mark.parametrize("bad", [-0.1, 1.1, math.nextafter(0.0, -math.inf),
