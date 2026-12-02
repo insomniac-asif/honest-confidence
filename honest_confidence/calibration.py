@@ -20,8 +20,9 @@ ECE on a labeled benchmark).
 from __future__ import annotations
 
 from collections.abc import Mapping, Set
+from fractions import Fraction
 from math import isfinite, nextafter
-from numbers import Integral, Real
+from numbers import Integral, Rational, Real
 from typing import Iterable, Tuple
 
 DEFAULT_MARGIN = 0.15        # measured_rate + margin is a CAP, so cal can only be pulled down
@@ -49,6 +50,22 @@ def _count_text(value) -> str:
         return hex(value)
 
 
+def _exact_probability(value) -> Fraction:
+    """Preserve rational and floating-point inputs without an intermediate float."""
+    if isinstance(value, Rational):
+        return Fraction(int(value.numerator), int(value.denominator))
+    return Fraction(*value.as_integer_ratio())
+
+
+def _rounded_cap(ceiling: Fraction) -> float:
+    """Keep two-decimal rounding only when it respects the exact ceiling."""
+    value = float(ceiling)
+    rounded = round(value, 2)
+    if rounded <= ceiling:
+        return rounded
+    return nextafter(value, 0.0) if value > ceiling else value
+
+
 def calibrate_confidence(
     raw_conf: float,
     measured_rate: float,
@@ -63,6 +80,7 @@ def calibrate_confidence(
     and is GUARANTEED ``<= raw_conf`` (never inflates). If ``graded`` is given and below
     ``min_graded``, the rate is treated as thin history and capped at ``cold_start_prior``
     so a scant sample cannot oversell. ``note`` discloses which regime applied (for transparency).
+    Two-decimal rounding is retained only when it stays below the exact cap.
 
     ``raw_conf``, ``measured_rate``, ``margin`` and ``cold_start_prior`` must be in [0, 1].
     All probability inputs must be real numbers, excluding booleans. ``graded`` (when given)
@@ -82,17 +100,15 @@ def calibrate_confidence(
                 or not 0.0 <= margin <= 1.0 or not 0.0 <= cold_start_prior <= 1.0
                 or not _is_count(min_graded) or (graded is not None and not _is_count(graded))):
             return 0.0, "invalid calibration input — confidence withheld"
-        raw = _clamp01(raw_conf)
-        rate = _clamp01(measured_rate)
+        raw = _exact_probability(raw_conf)
+        rate = _exact_probability(measured_rate)
         if graded is not None and graded < min_graded:
-            rate = min(rate, cold_start_prior)
+            rate = min(rate, _exact_probability(cold_start_prior))
             note = "thin history (n=%s) — capped at cautious %.0f%% prior" % (_count_text(graded), rate * 100)
         else:
             n = "" if graded is None else " (n=%s)" % _count_text(graded)
             note = "deflated toward measured %.0f%% accuracy%s" % (rate * 100, n)
-        cal = round(min(raw, rate + margin), 2)
-        if cal > raw_conf:                  # float(raw_conf) may round upward
-            cal = nextafter(raw, 0.0) if raw > raw_conf else raw
+        cal = _rounded_cap(min(raw, rate + _exact_probability(margin)))
         return cal, note
     except Exception:
         return 0.0, "invalid calibration input — confidence withheld"
@@ -176,6 +192,7 @@ def corroborated_cap(
     excluding booleans. Non-finite, malformed or out-of-domain
     inputs return zero with a diagnostic note. For valid probabilities, never inflates;
     fail-safe withholds confidence on internal errors.
+    Two-decimal rounding is retained only when it stays below the exact cap.
     """
     try:
         if not all(isinstance(value, Integral) or isfinite(float(value)) for value in
@@ -187,16 +204,12 @@ def corroborated_cap(
                 or not all(0.0 <= value <= 1.0 for value in (base_margin, per_endpoint, max_margin))
                 or not _is_count(n_endpoints)):
             return 0.0, "invalid corroboration input — confidence withheld"
-        raw = _clamp01(raw_conf)
-        rate = _clamp01(measured_rate)
+        raw = _exact_probability(raw_conf)
+        rate = _exact_probability(measured_rate)
         n = max(0, int(n_endpoints))
-        numerator, denominator = float(per_endpoint).as_integer_ratio()
-        # Growth above 1 cannot affect the margin cap; bound it before float division.
-        growth = min(numerator * max(0, n - 2), denominator) / denominator
-        margin = min(max_margin, base_margin + growth)
-        cal = round(min(raw, rate + margin), 2)
-        if cal > raw_conf:                  # float(raw_conf) may round upward
-            cal = nextafter(raw, 0.0) if raw > raw_conf else raw
+        growth = _exact_probability(per_endpoint) * max(0, n - 2)
+        margin = min(_exact_probability(max_margin), _exact_probability(base_margin) + growth)
+        cal = _rounded_cap(min(raw, rate + margin))
         note = ("[experimental] corroboration-aware: %s endpoints -> margin %.2f, "
                 "capped at measured %.0f%%+margin (UNMEASURED)" % (_count_text(n), margin, rate * 100))
         return cal, note

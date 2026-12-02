@@ -71,6 +71,44 @@ def test_caps_never_inflate_exact_real_raw_confidence(cap, kwargs, raw, expected
     assert "measured" in note
 
 
+@pytest.mark.parametrize("cap", [calibrate_confidence, corroborated_cap])
+@pytest.mark.parametrize("rate, margin, expected", [
+    pytest.param(Fraction(3, 8), 0.0, 0.375, id="rounding-up"),
+    pytest.param(Fraction(1, 3), Fraction(1, 24), 0.375, id="exact-sum"),
+    pytest.param(Fraction(1, 10), 0.0, math.nextafter(0.1, 0.0), id="float-rounds-up"),
+    pytest.param(Fraction(2**54 - 1, 2**54), 0.0,
+                 math.nextafter(1.0, 0.0), id="below-one"),
+    pytest.param(0.376, 0.0, 0.376, id="float-ceiling"),
+    pytest.param(Fraction(1, 3), 0.0, 0.33, id="rounding-down"),
+    pytest.param(Fraction(0), 0.0, 0.0, id="zero"),
+])
+def test_caps_respect_exact_measured_rate_plus_margin(cap, rate, margin, expected):
+    if cap is calibrate_confidence:
+        calibrated, note = cap(1.0, rate, margin=margin)
+    else:
+        calibrated, note = cap(1.0, rate, 2, base_margin=margin,
+                               per_endpoint=0.0, max_margin=1.0)
+    assert 0.0 <= calibrated <= Fraction(rate) + Fraction(margin)
+    assert isinstance(calibrated, float)
+    assert calibrated == expected
+    assert "withheld" not in note
+    assert "measured" in note
+
+
+@pytest.mark.parametrize("prior, margin, expected", [
+    (Fraction(3, 8), 0.0, 0.375),
+    (Fraction(1, 10), Fraction(11, 40), 0.375),
+    (Fraction(2**54 - 1, 2**54), 0.0, math.nextafter(1.0, 0.0)),
+])
+def test_cold_start_respects_exact_prior_plus_margin(prior, margin, expected):
+    calibrated, note = calibrate_confidence(
+        1.0, 1.0, graded=0, cold_start_prior=prior, margin=margin)
+    assert 0.0 <= calibrated <= prior + Fraction(margin)
+    assert calibrated == expected
+    assert "thin history" in note
+    assert "withheld" not in note
+
+
 @pytest.mark.parametrize("graded, expected, thin", [
     (0, 0.45, True),
     (7, 0.45, True),
@@ -313,6 +351,24 @@ def test_corroborated_cap_accepts_counts_beyond_float_range(endpoints, per_endpo
     assert calibrated == pytest.approx(expected)
     assert calibrated <= 0.95
     assert "%d endpoints" % endpoints in note
+    assert "UNMEASURED" in note
+    assert "withheld" not in note
+
+
+@pytest.mark.parametrize("extra_endpoints, expected", [
+    pytest.param(0, 0.0, id="no-growth"),
+    pytest.param(2**1074, 0.5, id="unsaturated-growth"),
+    pytest.param(2**1075, 1.0, id="exact-saturation"),
+    pytest.param(2**1076, 1.0, id="bounded-growth"),
+])
+def test_corroborated_cap_preserves_subfloat_exact_endpoint_increments(extra_endpoints, expected):
+    increment = Fraction(1, 2**1075)
+    assert float(increment) == 0.0
+    calibrated, note = corroborated_cap(
+        1.0, 0.0, extra_endpoints + 2, base_margin=0.0,
+        per_endpoint=increment, max_margin=1.0)
+    assert calibrated == expected
+    assert 0.0 <= calibrated <= min(1, increment * extra_endpoints)
     assert "UNMEASURED" in note
     assert "withheld" not in note
 
